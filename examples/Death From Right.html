@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <title>three.js webgl - FBX loader</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, user-scalable=no, minimum-scale=1.0, maximum-scale=1.0">
+    <link type="text/css" rel="stylesheet" href="main.css">
+  </head>
+
+  <body>
+    <div id="info">
+      <a href="https://threejs.org" target="_blank" rel="noopener">three.js</a> - FBXLoader<br />
+      Character and animation from <a href="https://www.mixamo.com/" target="_blank" rel="noopener">Mixamo</a>
+    </div>
+
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "../build/three.module.js",
+          "three/addons/": "./jsm/"
+        }
+      }
+    </script>
+
+    <script type="module">
+      import * as THREE from 'three';
+      import Stats from 'three/addons/libs/stats.module.js';
+      import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+      import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+      import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
+      import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+
+      const manager = new THREE.LoadingManager();
+
+      let camera, scene, renderer, stats, object, loader, guiMorphsFolder;
+      let mixer;
+
+      const clock = new THREE.Clock();
+      const params = { asset: 'Death From Right' };
+      const assets = ['Death From Right', 'morph_test', 'monkey', 'monkey_embedded_texture', 'vCube'];
+
+      init();
+
+      function init() {
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+
+        camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 1, 2000);
+        camera.position.set(100, 200, 300);
+
+        scene = new THREE.Scene();
+
+        const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 5);
+        hemiLight.position.set(0, 200, 0);
+        scene.add(hemiLight);
+
+        const dirLight = new THREE.DirectionalLight(0xffffff, 5);
+        dirLight.position.set(0, 200, 100);
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.set(2048, 2048);
+        dirLight.shadow.camera.near = 1;
+        dirLight.shadow.camera.far = 1000;
+        scene.add(dirLight);
+
+        loader = new FBXLoader(manager);
+        loadAsset(params.asset);
+
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setPixelRatio(window.devicePixelRatio);
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setAnimationLoop(animate);
+        renderer.shadowMap.enabled = true;
+        container.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.target.set(0, 100, 0);
+        controls.update();
+
+        window.addEventListener('resize', onWindowResize);
+
+        stats = new Stats();
+        container.appendChild(stats.dom);
+
+        const gui = new GUI();
+        gui.add(params, 'asset', assets).onChange(loadAsset);
+        guiMorphsFolder = gui.addFolder('Morphs').hide();
+
+        // ======= HDR DE FONDO =======
+        const rgbeLoader = new RGBELoader();
+        rgbeLoader.load('models/rgbe/plac_wolnosci_4k.hdr', (hdr) => {
+          const pmrem = new THREE.PMREMGenerator(renderer);
+          const envMap = pmrem.fromEquirectangular(hdr).texture;
+          scene.environment = envMap;
+          scene.background = envMap;
+          hdr.dispose();
+          pmrem.dispose();
+        });
+
+        //// ======= PISO CON TEXTURA (con verificación y debug) =======
+const texLoader = new THREE.TextureLoader(manager);
+
+// Cambia la ruta al archivo real que tengas.
+// Ejemplos: 'models/rgbe/floor_diffuse.jpg'  ó  'textures/suelo.jpg'
+const FLOOR_PATH = 'models/rgbe/floor_diffuse.jpg';
+
+const floorTexture = texLoader.load(
+  FLOOR_PATH,
+  (tex) => {
+    console.log('✅ Textura cargada:', tex.source?.data?.src || FLOOR_PATH);
+  },
+  undefined,
+  (err) => {
+    console.error('❌ No se pudo cargar la textura:', FLOOR_PATH, err);
+  }
+);
+
+// Ajustes clave para que no se vea “lavada”
+floorTexture.colorSpace = THREE.SRGBColorSpace;            // IMPORTANTÍSIMO
+floorTexture.wrapS = THREE.RepeatWrapping;
+floorTexture.wrapT = THREE.RepeatWrapping;
+floorTexture.repeat.set(8, 8);
+floorTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+// Asegura salida sRGB del renderer (una vez basta)
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+// 1) Material “básico” para comprobar que la textura aparece SIN depender de luces
+//    Cuando veas la textura, cambia a MeshStandardMaterial (bloque 2).
+const floorMaterial = new THREE.MeshBasicMaterial({ map: floorTexture });
+
+// 2) Cuando ya veas la textura, comenta el bloque 1 y usa este:
+// const floorMaterial = new THREE.MeshStandardMaterial({
+//   map: floorTexture,
+//   roughness: 0.8,
+//   metalness: 0.1
+// });
+
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(2000, 2000),
+  floorMaterial
+);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+// 🔎 Extra: log rápido para asegurar que el archivo existe
+fetch(FLOOR_PATH).then(r => console.log('HEAD textura', FLOOR_PATH, r.status)).catch(console.error);
+
+
+        // ======= AUDIO (clic para habilitar) =======
+        const listener = new THREE.AudioListener();
+        camera.add(listener);
+
+        const sound = new THREE.Audio(listener);
+        const audioLoader = new THREE.AudioLoader(manager);
+        audioLoader.load('models/rgbe/guns.mp3', (buffer) => {
+          sound.setBuffer(buffer);
+          sound.setLoop(true);
+          sound.setVolume(0.5);
+        });
+
+        const btn = document.createElement('button');
+        btn.textContent = '🔊 REPRODUCIR AUDIO';
+        Object.assign(btn.style, {
+          position: 'absolute',
+          zIndex: 10,
+          top: '12px',
+          right: '12px',
+          padding: '8px 12px',
+          borderRadius: '8px',
+          border: 'none',
+          cursor: 'pointer',
+          fontWeight: '600'
+        });
+        document.body.appendChild(btn);
+
+        btn.addEventListener('click', async () => {
+          if (listener.context.state !== 'running') await listener.context.resume();
+          if (!sound.isPlaying) sound.play();
+          btn.remove();
+        });
+
+        renderer.domElement.addEventListener(
+          'pointerdown',
+          async () => {
+            if (sound.isPlaying) return;
+            if (listener.context.state !== 'running') await listener.context.resume();
+            sound.play();
+          },
+          { once: true }
+        );
+        // ===========================================
+      }
+
+      function loadAsset(asset) {
+        loader.load('models/fbx/' + asset + '.fbx', (group) => {
+          if (object) {
+            object.traverse((child) => {
+              if (child.isSkinnedMesh) child.skeleton.dispose();
+              if (child.material) {
+                const mats = Array.isArray(child.material) ? child.material : [child.material];
+                mats.forEach((m) => {
+                  if (m.map) m.map.dispose();
+                  m.dispose();
+                });
+              }
+              if (child.geometry) child.geometry.dispose();
+            });
+            scene.remove(object);
+          }
+
+          object = group;
+
+          if (object.animations && object.animations.length) {
+            mixer = new THREE.AnimationMixer(object);
+            mixer.clipAction(object.animations[0]).play();
+          } else {
+            mixer = null;
+          }
+
+          guiMorphsFolder.children.forEach((c) => c.destroy());
+          guiMorphsFolder.hide();
+
+          object.traverse((child) => {
+            if (child.isMesh) {
+              child.castShadow = true;
+              if (child.morphTargetDictionary) {
+                guiMorphsFolder.show();
+                const meshFolder = guiMorphsFolder.addFolder(child.name || child.uuid);
+                Object.keys(child.morphTargetDictionary).forEach((key) => {
+                  meshFolder.add(
+                    child.morphTargetInfluences,
+                    child.morphTargetDictionary[key],
+                    0,
+                    1,
+                    0.01
+                  );
+                });
+              }
+            }
+          });
+
+          scene.add(object);
+        });
+      }
+
+      function onWindowResize() {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      }
+
+      function animate() {
+        const delta = clock.getDelta();
+        if (mixer) mixer.update(delta);
+        renderer.render(scene, camera);
+        stats.update();
+      }
+    </script>
+  </body>
+</html>
